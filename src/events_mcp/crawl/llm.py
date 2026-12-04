@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 KINDS = ("event", "exhibition", "video", "sale", "other")
 TITLE_MATCH_MIN = 90
 MAX_URL = 2000
+AUTH_REFUSED = frozenset({401, 403})
 
 
 class ProviderUnavailableError(Exception):
@@ -128,6 +129,9 @@ class OpenAIChat:
         try:
             async with httpx.AsyncClient(timeout=3.0) as http:
                 resp = await http.get(f"{self._base}/models", headers={"Authorization": f"Bearer {self._key}"})
+            if resp.status_code in AUTH_REFUSED:
+                log.warning("%s refused the API key (HTTP %d): treating it as unavailable", self.name, resp.status_code)
+                return False
             return resp.status_code < 500  # noqa: PLR2004
         except httpx.HTTPError:
             return False
@@ -155,6 +159,8 @@ class OpenAIChat:
             openai.APITimeoutError,
             openai.InternalServerError,
             openai.RateLimitError,
+            openai.AuthenticationError,
+            openai.PermissionDeniedError,
         ) as exc:
             raise ProviderUnavailableError(f"{self.name}: {type(exc).__name__}") from exc
         return resp.choices[0].message.content or ""
@@ -170,7 +176,7 @@ def build_chain(settings: CrawlerSettings) -> list[ChatClient]:
                     "mac",
                     settings.llm_mac_base_url,
                     settings.llm_mac_model,
-                    "local",
+                    settings.llm_mac_api_key.get_secret_value(),
                     settings.llm_mac_timeout_sec,
                     health_check=True,
                 )

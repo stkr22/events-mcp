@@ -64,6 +64,7 @@ stays open-ended. A video occupies its publish instant and never ends.
 | `EVENTS_MCP_TOKEN` | unset | Static bearer token. If unset, the server runs unauthenticated (development only). |
 | `EVENTS_EMBEDDING_BASE_URL` | unset | OpenAI-compatible base URL (`…/v1`); unset disables semantic search |
 | `EVENTS_EMBEDDING_MODEL` | `Qwen3-Embedding-0.6B-8bit` | must produce 1024-dim vectors (the column is `vector(1024)`) |
+| `EVENTS_EMBEDDING_API_KEY` | `local` | Bearer key sent to the embedding endpoint; set it when the endpoint requires auth |
 | `EVENTS_EMBEDDING_TIMEOUT_SEC` | `5` | per request |
 | `EVENTS_EMBEDDING_RETRY_AFTER_SEC` | `60` | how long a failed endpoint is skipped before being retried |
 | `EVENTS_SEMANTIC_MAX_DISTANCE` | `0.75` | cosine distance beyond which a vector hit is dropped. With Qwen3-Embedding-0.6B, relevant listings scored 0.49–0.64 and unrelated ones 0.83+. Each semantic hit reports `semantic_distance`. |
@@ -153,6 +154,8 @@ init scripts); Chrome's launch flags are never changed. Robots rules and pacing 
 
 With `S3_*` set, the cleaned text is stored as `snapshots/<source>/<date>/<sha256>.md.zst` whenever the hash changes and
 pruned after 90 days; `reextract` reruns the LLM tier on the newest (or a given) snapshot.
+
+LLM provider settings: `LLM_PROVIDER_ORDER`, `LLM_MAC_BASE_URL`, `LLM_MAC_MODEL`, `LLM_MAC_API_KEY` (default `local`, enough for an endpoint without auth) and `LLM_GEMINI_*` / `GEMINI_API_KEY`. A provider whose key is refused (HTTP 401 or 403) counts as unavailable, so the chain falls through to the next one and a run with no other provider is `pending_extraction`.
 
 Environment: `DATABASE_URL` (or `EVENTS_DATABASE_URL`), `SOURCES_FILE` (optional, reads a file instead of the database), `USER_AGENT`, `GEOCODER_URL`.
 The database role `events_crawler`, if it exists, is granted exactly the privileges it needs on every startup
