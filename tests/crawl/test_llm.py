@@ -1,13 +1,19 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import httpx
 import openai
 import pytest
 
+from events_mcp.crawl.config import CrawlerSettings
 from events_mcp.crawl.llm import (
     BadOutputError,
     LlmItem,
     NoProviderError,
+    OpenAIChat,
     ProviderUnavailableError,
     apply_guards,
+    build_chain,
     chunk_text,
     extract_with_llm,
 )
@@ -186,3 +192,48 @@ def test_prompt_demands_every_listing() -> None:
     # Measured on the production model: the registration wording alone made it return 8 of 16 films
     # on the Savoy page; this instruction brought all 16 back.
     assert "extract EVERY listing" in SYSTEM
+
+
+def _mac_settings() -> CrawlerSettings:
+    return CrawlerSettings(llm_provider_order="mac", llm_mac_base_url="http://mac.example/v1", llm_mac_model="m")
+
+
+def _mac_key() -> str:
+    provider = build_chain(_mac_settings())[0]
+    assert isinstance(provider, OpenAIChat)
+    return provider._key
+
+
+def test_mac_provider_sends_the_configured_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_MAC_API_KEY", raising=False)
+    assert _mac_key() == "local"
+    monkeypatch.setenv("LLM_MAC_API_KEY", "sk-omlx")
+    assert _mac_key() == "sk-omlx"
+
+
+@pytest.mark.parametrize(("status", "up"), [(200, True), (404, True), (401, False), (403, False), (503, False)])
+async def test_health_check_sends_the_key_and_treats_a_refused_key_as_down(
+    monkeypatch: pytest.MonkeyPatch, status: int, up: bool
+) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["authorization"])
+        return httpx.Response(status)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    chat = OpenAIChat("mac", "http://mac.example/v1", "m", "sk-omlx", 5.0, health_check=True, client=object())
+    assert await chat.available() is up
+    assert seen == ["Bearer sk-omlx"]
+
+
+@pytest.mark.parametrize("exc_type", [openai.AuthenticationError, openai.PermissionDeniedError])
+async def test_a_refused_key_mid_run_falls_back_instead_of_crashing(exc_type: type[openai.APIStatusError]) -> None:
+    request = httpx.Request("POST", "http://mac.example/v1/chat/completions")
+    refusal = exc_type("bad key", response=httpx.Response(401, request=request), body=None)
+    create = AsyncMock(side_effect=refusal)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    chat = OpenAIChat("mac", "http://mac.example/v1", "m", "wrong", 5.0, health_check=False, client=client)
+    with pytest.raises(ProviderUnavailableError):
+        await chat.complete([{"role": "user", "content": "x"}], {}, json_schema=False)

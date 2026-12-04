@@ -243,6 +243,8 @@ class CrawlerSettings(BaseSettings):
     llm_provider_order: str = "mac,gemini"
     llm_mac_base_url: str | None = None
     llm_mac_model: str | None = None
+    llm_mac_api_key: SecretStr = SecretStr("local")
+    """Bearer key for the Mac's oMLX. The default suits an endpoint without auth, which accepts any value."""
     llm_gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_gemini_model: str | None = None
     gemini_api_key: SecretStr | None = None
