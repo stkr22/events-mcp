@@ -198,11 +198,17 @@ def _mac_settings() -> CrawlerSettings:
     return CrawlerSettings(llm_provider_order="mac", llm_mac_base_url="http://mac.example/v1", llm_mac_model="m")
 
 
+def _mac_key() -> str:
+    provider = build_chain(_mac_settings())[0]
+    assert isinstance(provider, OpenAIChat)
+    return provider._key
+
+
 def test_mac_provider_sends_the_configured_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LLM_MAC_API_KEY", raising=False)
-    assert build_chain(_mac_settings())[0]._key == "local"  # type: ignore[attr-defined]
+    assert _mac_key() == "local"
     monkeypatch.setenv("LLM_MAC_API_KEY", "sk-omlx")
-    assert build_chain(_mac_settings())[0]._key == "sk-omlx"  # type: ignore[attr-defined]
+    assert _mac_key() == "sk-omlx"
 
 
 @pytest.mark.parametrize(("status", "up"), [(200, True), (404, True), (401, False), (403, False), (503, False)])
