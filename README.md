@@ -155,7 +155,7 @@ init scripts); Chrome's launch flags are never changed. Robots rules and pacing 
 With `S3_*` set, the cleaned text is stored as `snapshots/<source>/<date>/<sha256>.md.zst` whenever the hash changes and
 pruned after 90 days; `reextract` reruns the LLM tier on the newest (or a given) snapshot.
 
-LLM provider settings: `LLM_PROVIDER_ORDER`, `LLM_MAC_BASE_URL`, `LLM_MAC_MODEL`, `LLM_MAC_API_KEY` (default `local`, enough for an endpoint without auth) and `LLM_GEMINI_*` / `GEMINI_API_KEY`. A provider whose key is refused (HTTP 401 or 403) counts as unavailable, so the chain falls through to the next one and a run with no other provider is `pending_extraction`.
+LLM provider settings: `LLM_PROVIDER_ORDER`, `LLM_MAC_BASE_URL`, `LLM_MAC_MODEL`, `LLM_MAC_API_KEY` (default `local`, enough for an endpoint without auth), `LLM_MAC_TEMPERATURE` / `LLM_GEMINI_TEMPERATURE` (default `0`; set empty to send none, so the server's sampling preset applies) and `LLM_GEMINI_*` / `GEMINI_API_KEY`. A provider whose key is refused (HTTP 401 or 403) counts as unavailable, so the chain falls through to the next one and a run with no other provider is `pending_extraction`.
 
 Environment: `DATABASE_URL` (or `EVENTS_DATABASE_URL`), `SOURCES_FILE` (optional, reads a file instead of the database), `USER_AGENT`, `GEOCODER_URL`.
 The database role `events_crawler`, if it exists, is granted exactly the privileges it needs on every startup

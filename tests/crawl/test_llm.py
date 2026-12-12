@@ -237,3 +237,37 @@ async def test_a_refused_key_mid_run_falls_back_instead_of_crashing(exc_type: ty
     chat = OpenAIChat("mac", "http://mac.example/v1", "m", "wrong", 5.0, health_check=False, client=client)
     with pytest.raises(ProviderUnavailableError):
         await chat.complete([{"role": "user", "content": "x"}], {}, json_schema=False)
+
+
+def _create_recorder() -> tuple[AsyncMock, SimpleNamespace]:
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))])
+    create = AsyncMock(return_value=reply)
+    return create, SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+@pytest.mark.parametrize(("temperature", "sent"), [(0.0, 0.0), (0.6, 0.6), (None, openai.omit)])
+async def test_temperature_is_sent_as_configured_or_left_out(temperature: float | None, sent: object) -> None:
+    create, client = _create_recorder()
+    chat = OpenAIChat(
+        "mac", "http://mac.example/v1", "m", "k", 5.0, health_check=False, temperature=temperature, client=client
+    )
+    await chat.complete([{"role": "user", "content": "x"}], {}, json_schema=False)
+    assert create.await_args is not None
+    assert create.await_args.kwargs["temperature"] == sent
+
+
+@pytest.mark.parametrize(("env", "expected"), [(None, 0.0), ("0.6", 0.6), ("", None), ("none", None)])
+def test_mac_temperature_env(monkeypatch: pytest.MonkeyPatch, env: str | None, expected: float | None) -> None:
+    if env is None:
+        monkeypatch.delenv("LLM_MAC_TEMPERATURE", raising=False)
+    else:
+        monkeypatch.setenv("LLM_MAC_TEMPERATURE", env)
+    provider = build_chain(_mac_settings())[0]
+    assert isinstance(provider, OpenAIChat)
+    assert provider.temperature == expected
+
+
+def test_mac_temperature_out_of_range_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_MAC_TEMPERATURE", "3")
+    with pytest.raises(ValueError, match="less than or equal to 2"):
+        _mac_settings()

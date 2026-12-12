@@ -110,13 +110,18 @@ class OpenAIChat:
         timeout: float,
         *,
         health_check: bool,
+        temperature: float | None = 0.0,
         client: Any = None,
     ) -> None:
-        """``client`` is injectable for tests; ``health_check`` probes ``GET /models`` first (Mac may sleep)."""
+        """``client`` is injectable for tests; ``health_check`` probes ``GET /models`` first (Mac may sleep).
+
+        ``temperature=None`` sends none, so the server's sampling preset applies.
+        """
         from openai import AsyncOpenAI  # noqa: PLC0415 - heavy import, only when an LLM is configured
 
         self.name = name
         self.model = model
+        self.temperature = temperature
         self._health = health_check
         self._base = base_url.rstrip("/")
         self._key = api_key
@@ -150,7 +155,7 @@ class OpenAIChat:
                 model=self.model,
                 messages=messages,  # ty: ignore[invalid-argument-type]
                 response_format=fmt,  # ty: ignore[invalid-argument-type]
-                temperature=0,
+                temperature=openai.omit if self.temperature is None else self.temperature,
             )
         except openai.BadRequestError:
             raise
@@ -179,6 +184,7 @@ def build_chain(settings: CrawlerSettings) -> list[ChatClient]:
                     settings.llm_mac_api_key.get_secret_value(),
                     settings.llm_mac_timeout_sec,
                     health_check=True,
+                    temperature=settings.llm_mac_temperature,
                 )
             )
         elif name == "gemini" and settings.gemini_api_key and settings.llm_gemini_model:
@@ -190,6 +196,7 @@ def build_chain(settings: CrawlerSettings) -> list[ChatClient]:
                     settings.gemini_api_key.get_secret_value(),
                     settings.llm_gemini_timeout_sec,
                     health_check=False,
+                    temperature=settings.llm_gemini_temperature,
                 )
             )
     return chain

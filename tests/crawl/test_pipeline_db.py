@@ -218,9 +218,13 @@ async def test_metrics_cover_new_gauges(conn: AsyncConnection[DictRow], web: Web
     await m._refresh_crawl(conn)
     assert m.interval.labels(source="club")._value.get() == 86400
     assert m.last_status.labels(source="club", status="success")._value.get() == 1
-    assert m.source_items.labels(source="club", lifecycle="upcoming")._value.get() > 0
-    # Zero-filled: "published" is video-only, so it is 0 for this source whatever the date. (Not "ended": the
-    # fixture's dates are fixed and the lifecycle view reads the real clock, so that count changes over time.)
+    # The fixture's dates are fixed and the lifecycle view reads the real clock, so which dated bucket the items
+    # fall into (upcoming, ongoing, ended) changes over time; only their total is stable.
+    dated = sum(
+        m.source_items.labels(source="club", lifecycle=name)._value.get() for name in ("upcoming", "ongoing", "ended")
+    )
+    assert dated > 0
+    # Zero-filled: "published" is video-only, so it is 0 for this source whatever the date.
     assert m.source_items.labels(source="club", lifecycle="published")._value.get() == 0
 
 

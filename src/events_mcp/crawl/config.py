@@ -250,6 +250,10 @@ class CrawlerSettings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     llm_mac_timeout_sec: float = 180.0
     llm_gemini_timeout_sec: float = 60.0
+    llm_mac_temperature: Annotated[float, Field(ge=0, le=2)] | None = 0.0
+    llm_gemini_temperature: Annotated[float, Field(ge=0, le=2)] | None = 0.0
+    """Sampling temperature per provider. An empty value (or `none`) leaves it out of the request, so the
+    server's own preset applies: a reasoning model served with tuned sampling should not get 0."""
     llm_chunk_chars: int = 24_000
 
     s3_endpoint: str | None = None
@@ -258,3 +262,11 @@ class CrawlerSettings(BaseSettings):
     s3_access_key_id: str | None = None
     s3_secret_access_key: SecretStr | None = None
     snapshot_retention_days: int = 90
+
+    @field_validator("llm_mac_temperature", "llm_gemini_temperature", mode="before")
+    @classmethod
+    def _blank_temperature_is_unset(cls, value: object) -> object:
+        """`LLM_MAC_TEMPERATURE=` or `=none` means: send no temperature."""
+        if isinstance(value, str) and value.strip().lower() in {"", "none"}:
+            return None
+        return value
