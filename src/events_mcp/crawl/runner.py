@@ -209,12 +209,11 @@ async def _store(
     existing = [(r["dedupe_key"], r["title"], r["starts_at"]) for r in await cur.fetchall()]
     if adopted := stabilize_keys(pairs, existing, tz):
         log.info("source %s: %d items kept their stored key across extraction tiers", source_id, adopted)
+    # Before the transaction: geocoding is one request per second and must not hold row locks.
+    venue_ids = [await _resolve_venue(conn, ref, geocoder, cache) for _, ref in pairs]
     async with conn.transaction():
-        for item, ref in pairs:
-            venue_id = await _resolve_venue(conn, ref, geocoder, cache)
-            item_id, inserted = await upsert_event(conn, source_id, item)
-            if venue_id is not None:
-                await conn.execute("UPDATE events SET venue_id = %s WHERE id = %s", (venue_id, item_id))
+        for (item, _), venue_id in zip(pairs, venue_ids, strict=True):
+            _, inserted = await upsert_event(conn, source_id, item, venue_id=venue_id)
             new += int(inserted)
         await mark_extracted(conn, source_id, digest, run_id)
     dated = [item.starts_at for item, _ in pairs if item.starts_at]
@@ -513,7 +512,7 @@ async def _scrape_live(
             if from_db:
                 cur = await conn.execute("SELECT name, id FROM sources")
                 ids = {r["name"]: r["id"] for r in await cur.fetchall()}
-                requests = await take_run_requests(conn)
+                requests = await take_run_requests(conn, [s.name for s in selected])
                 full = {n for n, mode in requests.items() if mode == "full"}
             else:
                 ids = await sync_sources(conn, sources)
@@ -539,7 +538,8 @@ async def _scrape_live(
 
     async def one(s: ResolvedSource) -> str:
         host = urlparse(s.primary_url).hostname or s.name
-        async with sem, host_locks.setdefault(host, asyncio.Lock()):
+        # The host lock comes first: waiting for a busy host must not use up one of the slots.
+        async with host_locks.setdefault(host, asyncio.Lock()), sem:
             limit = s.timeout_sec or settings.source_timeout_sec
             try:
                 async with asyncio.timeout(limit):
@@ -551,6 +551,9 @@ async def _scrape_live(
                         "WHERE source_id=%s AND status='running'",
                         (f"timed out after {limit:.0f}s", ids[s.name]),
                     )
+                return "failed"
+            except Exception:  # the database went away, ...: the other sources still get their run
+                log.exception("source %s: the run could not be recorded", s.name)
                 return "failed"
 
     await asyncio.gather(*(one(s) for s in due))

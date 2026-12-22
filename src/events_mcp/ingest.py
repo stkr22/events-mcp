@@ -94,14 +94,16 @@ async def upsert_event(
     item: Item,
     embedding: list[float] | None = None,
     embedding_model: str | None = None,
+    venue_id: int | None = None,
 ) -> tuple[int, bool]:
     """Insert or update one item keyed on ``(source_id, dedupe_key)``. Returns ``(id, inserted)``.
 
     ``first_seen`` is kept, ``last_seen`` moves to now. An existing embedding survives an update
     that leaves title, summary and raw_text alone; otherwise it is replaced or cleared, so the
-    backfill re-embeds changed text.
+    backfill re-embeds changed text. ``venue_id`` is for a caller that resolved the venue itself.
     """
-    venue_id = await upsert_venue(conn, item.venue) if item.venue else None
+    if item.venue:
+        venue_id = await upsert_venue(conn, item.venue)
     raw = item.raw_text[:RAW_TEXT_LIMIT] if item.raw_text else None
     vec = vector_literal(embedding) if embedding is not None else None
     cur = await conn.execute(
@@ -187,17 +189,8 @@ async def start_run(conn: AsyncConnection[Any], source_id: int) -> int:
 async def finish_run(
     conn: AsyncConnection[Any], run_id: int, status: str, items_seen: int, error: str | None = None
 ) -> None:
-    """Close a run and stamp ``sources.last_run``."""
-    await conn.execute(
-        """
-        WITH r AS (
-            UPDATE scrape_runs SET finished_at = now(), status = %s, items_seen = %s, error = %s
-            WHERE id = %s RETURNING source_id, finished_at
-        )
-        UPDATE sources s SET last_run = r.finished_at FROM r WHERE s.id = r.source_id
-        """,
-        (status, items_seen, error, run_id),
-    )
+    """Close a run that has no crawler accounting (an import)."""
+    await finish_run_detailed(conn, run_id, status, items_seen=items_seen, error=error)
 
 
 async def backfill_embeddings(conn: AsyncConnection[Any], embedder: Embedder, batch_size: int = 16) -> int:

@@ -71,7 +71,10 @@ def extract_jsonld(pages: list[Page], ctx: Context) -> Extraction | None:
     for page in pages:
         if not page.is_html:
             continue
-        data = extruct.extract(page.text, base_url=page.url, syntaxes=["json-ld", "microdata"], uniform=True)
+        # Malformed JSON-LD is common; it means "no structured data here", not a failed source.
+        data = extruct.extract(
+            page.text, base_url=page.url, syntaxes=["json-ld", "microdata"], uniform=True, errors="ignore"
+        )
         for node in _walk(data.get("json-ld", []) + data.get("microdata", [])):
             item = _item(node, page, ctx)
             if item is None:

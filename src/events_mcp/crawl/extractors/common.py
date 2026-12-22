@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from time import struct_time
 from typing import Any
 
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 from events_mcp.crawl.models import Status, VenueRef
 
@@ -20,7 +20,7 @@ def plain_text(value: Any) -> str | None:
         return None
     if "<" in value:
         value = _BLOCK_END.sub(" ", value)
-        value = HTMLParser(f"<div>{value}</div>").text(separator="")
+        value = LexborHTMLParser(f"<div>{value}</div>").text(separator="")
     text = _SPACES.sub(" ", html.unescape(value)).strip()
     return text or None
 

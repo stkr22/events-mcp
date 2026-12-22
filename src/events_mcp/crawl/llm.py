@@ -159,14 +159,7 @@ class OpenAIChat:
             )
         except openai.BadRequestError:
             raise
-        except (
-            openai.APIConnectionError,
-            openai.APITimeoutError,
-            openai.InternalServerError,
-            openai.RateLimitError,
-            openai.AuthenticationError,
-            openai.PermissionDeniedError,
-        ) as exc:
+        except (openai.APIConnectionError, openai.APIStatusError) as exc:  # refused key, unknown model, 5xx, ...
             raise ProviderUnavailableError(f"{self.name}: {type(exc).__name__}") from exc
         return resp.choices[0].message.content or ""
 
@@ -349,17 +342,21 @@ async def _ask[T: BaseModel](
     """One chunk against one provider: json_schema first, JSON mode if rejected, one repair retry."""
     import openai  # noqa: PLC0415
 
+    async def in_json_mode() -> str:
+        try:
+            return await client.complete(messages, schema, json_schema=False)
+        except openai.BadRequestError as exc:  # not about the format then, e.g. the prompt is too long
+            raise BadOutputError(f"{client.name}: request rejected: {exc}") from exc
+
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     use_schema = True
     last_error = ""
     for attempt in range(2):  # the answer, then one repair
         try:
-            raw = await client.complete(messages, schema, json_schema=use_schema)
+            raw = await (client.complete(messages, schema, json_schema=True) if use_schema else in_json_mode())
         except openai.BadRequestError:
-            if not use_schema:
-                raise
             use_schema = False  # the endpoint does not take json_schema: JSON mode plus validation
-            raw = await client.complete(messages, schema, json_schema=False)
+            raw = await in_json_mode()
         try:
             return model.model_validate_json(raw)
         except (ValidationError, ValueError) as exc:
@@ -412,7 +409,7 @@ async def extract_with_llm(
                 usage.input_chars += len(chunk)
                 result = await _ask(client, SYSTEM, user, schema)
             except ProviderUnavailableError as exc:
-                log.info("%s", exc)
+                log.warning("%s", exc)
                 continue
             except BadOutputError as exc:
                 bad = exc

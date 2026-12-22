@@ -108,9 +108,9 @@ async def test_semantic_ignores_other_models(pool: Pool, conn: AsyncConnection[D
 async def test_upcoming_and_ending_soon(pool: Pool, seeded: dict[str, int]) -> None:
     rows = await queries.upcoming(pool, Filters(city="Hamburg"), 7, TZ)
     assert [r["title"] for r in rows] == [
+        "Punk Night",
         "Licht und Schatten: Malerei der Romantik",
         "Modern Paintings from the North",
-        "Punk Night",
     ]
     assert await queries.upcoming(pool, Filters(city="Berlin"), 7, TZ) == []  # cancelled
     rows = await queries.ending_soon(pool, Filters(), 21, TZ)
@@ -181,3 +181,56 @@ async def test_sales_hidden_by_default_but_in_ending_soon(pool: Pool, conn: Asyn
     assert [r["kind"] for r in ending] == ["sale"]
     with pytest.raises(ValueError, match="kinds"):
         await queries.upcoming(pool, Filters(kinds=["party"]), 7, TZ)
+
+
+def test_a_compact_date_is_a_whole_day_too() -> None:
+    assert parse_when("20261121", TZ, end_of_day=True) == parse_when("2026-11-21", TZ, end_of_day=True)
+
+
+async def test_compact_rows_still_say_cancelled_and_tracked(pool: Pool, seeded: dict[str, int]) -> None:
+    await queries.track_event(pool, seeded["ev-food-berlin"], "raised")
+    out = await queries.search(pool, None, "", Filters(city="Berlin"), TZ)
+    (row,) = queries.listing(out["results"], 20, compact=True)["results"]
+    assert (row["status"], row["tracked_status"]) == ("cancelled", "raised")
+
+
+async def test_rows_leave_out_what_an_agent_does_not_need(pool: Pool, seeded: dict[str, int]) -> None:
+    row = (await queries.upcoming(pool, Filters(city="Hamburg"), 7, TZ))[0]
+    assert "is_stale" not in row and "last_seen" not in row  # is_stale only appears when true
+    assert "." not in row["first_seen"]  # no microseconds
+
+
+async def test_upcoming_puts_what_already_ran_before_today_last(pool: Pool, conn: AsyncConnection[DictRow]) -> None:
+    src = await upsert_source(conn, "A", "venue", "https://a.example")
+    midnight = datetime.combine(datetime.now(TZ).date(), time.min, tzinfo=TZ)
+    for title, start, end in (
+        ("open-ended", days(-200), None),
+        ("ends late", days(-100), days(50)),
+        ("ends soon", days(-10), days(4)),
+        ("next week", days(5), None),
+        ("today, no time given", midnight, None),  # already "ongoing", but it is today's event
+    ):
+        item = Item(title=title, dedupe_key=title, kind="exhibition", starts_at=start, ends_at=end)
+        await upsert_event(conn, src, item)
+    rows = await queries.upcoming(pool, Filters(), 14, TZ)
+    assert [r["title"] for r in rows] == ["today, no time given", "next week", "ends soon", "ends late", "open-ended"]
+
+
+async def test_a_search_without_text_puts_what_ran_before_the_window_last(
+    pool: Pool, conn: AsyncConnection[DictRow]
+) -> None:
+    src = await upsert_source(conn, "A", "venue", "https://a.example")
+    day = datetime.combine(days(3).astimezone(TZ).date(), time.min, tzinfo=TZ)
+    for title, start, end in (
+        ("open-ended", days(-200), None),
+        ("ends late", days(-100), days(50)),
+        ("ends soon", days(1), days(4)),
+        ("next day", day + timedelta(hours=30), None),
+        ("that day, no time given", day, None),
+    ):
+        item = Item(title=title, dedupe_key=title, kind="exhibition", starts_at=start, ends_at=end)
+        await upsert_event(conn, src, item)
+    evening = Filters(date_from=day + timedelta(hours=18), date_to=day + timedelta(days=2))
+    out = await queries.search(pool, None, "", evening, TZ)
+    expected = ["that day, no time given", "next day", "ends soon", "ends late", "open-ended"]
+    assert [r["title"] for r in out["results"]] == expected

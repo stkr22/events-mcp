@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from psycopg import AsyncConnection
+from psycopg.errors import UniqueViolation
 from pydantic import ValidationError
 
 from events_mcp.crawl.config import Defaults, ResolvedSource, Source, SourcesFile, resolve_source
@@ -72,27 +73,30 @@ async def save_source(conn: AsyncConnection[Any], source: Source, *, actor: str,
     raw = source.model_dump(mode="json", exclude_none=True)
     async with conn.transaction():
         before = await _config(conn, source.name)
-        cur = await conn.execute(
-            """
-            INSERT INTO sources (name, type, url, city, scrape_interval, config, enabled)
-            VALUES (%s, %s, %s, %s, %s::interval, %s::jsonb, coalesce(%s, true))
-            ON CONFLICT (name) DO UPDATE
-                SET type = EXCLUDED.type, url = EXCLUDED.url, city = EXCLUDED.city,
-                    scrape_interval = EXCLUDED.scrape_interval, config = EXCLUDED.config,
-                    enabled = coalesce(%s, sources.enabled), updated_at = now()
-            RETURNING id
-            """,
-            (
-                resolved.name,
-                resolved.type,
-                resolved.primary_url,
-                resolved.city,
-                _interval(resolved),
-                json.dumps(raw),
-                enabled,
-                enabled,
-            ),
-        )
+        try:
+            cur = await conn.execute(
+                """
+                INSERT INTO sources (name, type, url, city, scrape_interval, config, enabled)
+                VALUES (%s, %s, %s, %s, %s::interval, %s::jsonb, coalesce(%s, true))
+                ON CONFLICT (name) DO UPDATE
+                    SET type = EXCLUDED.type, url = EXCLUDED.url, city = EXCLUDED.city,
+                        scrape_interval = EXCLUDED.scrape_interval, config = EXCLUDED.config,
+                        enabled = coalesce(%s, sources.enabled), updated_at = now()
+                RETURNING id
+                """,
+                (
+                    resolved.name,
+                    resolved.type,
+                    resolved.primary_url,
+                    resolved.city,
+                    _interval(resolved),
+                    json.dumps(raw),
+                    enabled,
+                    enabled,
+                ),
+            )
+        except UniqueViolation as exc:
+            raise ConfigError(f"{resolved.primary_url} is already used by another source") from exc
         row = await cur.fetchone()
         assert row is not None  # noqa: S101 - RETURNING always yields a row
         await _log(conn, source.name, "create" if before is None else "update", actor, before, raw)
@@ -165,12 +169,14 @@ async def request_run(conn: AsyncConnection[Any], name: str, mode: RunMode) -> N
         raise ConfigError(f"{name!r} is disabled; enable it first")
 
 
-async def take_run_requests(conn: AsyncConnection[Any]) -> dict[str, RunMode]:
-    """Read and clear the pending run requests: ``name -> mode``."""
+async def take_run_requests(conn: AsyncConnection[Any], names: list[str]) -> dict[str, RunMode]:
+    """Read and clear the pending run requests of the sources in ``names``: ``name -> mode``."""
     cur = await conn.execute(
-        "WITH old AS (SELECT id, name, run_request FROM sources WHERE run_request IS NOT NULL FOR UPDATE) "
+        "WITH old AS (SELECT id, name, run_request FROM sources "
+        "WHERE run_request IS NOT NULL AND name = ANY(%s) FOR UPDATE) "
         "UPDATE sources s SET run_request = NULL, run_requested_at = NULL FROM old WHERE s.id = old.id "
-        "RETURNING old.name, old.run_request"
+        "RETURNING old.name, old.run_request",
+        (names,),
     )
     return {_cell(r, "name"): _cell(r, "run_request") for r in await cur.fetchall()}
 

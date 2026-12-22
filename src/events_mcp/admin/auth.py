@@ -1,7 +1,7 @@
 """OIDC sign-in (authorization code with PKCE, public client) and the session that follows it.
 
 The browser never holds a token: the server exchanges the code, checks the ID token, and keeps only
-who the user is in a signed cookie. Being signed in is not enough; the ``sub`` must be on the allow-list.
+who the user is in a signed cookie. Being signed in is not enough; the user needs the admin role.
 """
 
 import base64

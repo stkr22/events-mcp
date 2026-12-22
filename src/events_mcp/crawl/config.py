@@ -5,6 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Self
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +32,15 @@ def parse_interval(value: str) -> timedelta:
     if n < 1:
         raise ValueError("interval must be positive")
     return {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n)}[unit]
+
+
+def _known_timezone(value: str | None) -> str | None:
+    if value is not None:
+        try:
+            ZoneInfo(value)
+        except (KeyError, ValueError, OSError) as exc:  # unknown name, path-like name, a directory ("Europe")
+            raise ValueError(f"unknown timezone {value!r}") from exc
+    return value
 
 
 class _Strict(BaseModel):
@@ -70,6 +80,8 @@ class Defaults(_Strict):
     extractor: ExtractorName = "auto"
     politeness: Politeness = Politeness()
 
+    _timezone = field_validator("timezone")(_known_timezone)
+
     @field_validator("interval")
     @classmethod
     def _interval(cls, v: str) -> str:
@@ -105,6 +117,8 @@ class Source(_Strict):
     nav_timeout_sec: Annotated[int, Field(ge=10, le=300)] | None = None
     """Browser sources: how long the page may take to start answering (default 30 s). A timeout is retried once,
     with the committed page accepted and twice the time, before the run fails."""
+
+    _timezone = field_validator("timezone")(_known_timezone)
 
     @field_validator("name")
     @classmethod

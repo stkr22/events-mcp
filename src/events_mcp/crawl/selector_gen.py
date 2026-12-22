@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from rapidfuzz import fuzz
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 from events_mcp.crawl.config import ResolvedSource
 from events_mcp.crawl.extractors import Context
@@ -34,9 +34,9 @@ SYSTEM = (
 
 def trim_html(html: str, limit: int = HTML_LIMIT) -> str:
     """Strip everything that is not structure: scripts, styles, head, svg and most attributes."""
-    tree = HTMLParser(html)
+    tree = LexborHTMLParser(html)
     for sel in ("script", "style", "noscript", "svg", "iframe", "head", "link", "meta", "img", "picture", "form"):
-        for node in tree.css(sel):
+        for node in reversed(tree.css(sel)):  # inner matches first: removing a parent frees its children
             node.decompose()
     for node in tree.css("*"):
         for name in [a for a in node.attributes if a not in KEEP_ATTRS]:

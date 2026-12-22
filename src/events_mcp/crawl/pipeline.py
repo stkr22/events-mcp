@@ -1,7 +1,7 @@
 """RawItem to ingest.Item: keys, guards, venue and city defaults."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from events_mcp.crawl.config import ResolvedSource
@@ -25,7 +25,9 @@ def build_items(
     listing = source.fetch_urls
     for r in raw:
         # Plausibility guards in code: a mis-parsed year must not put an item in 1970 or 2099.
-        if r.starts_at and not (now - timedelta(days=366) <= r.starts_at <= now + timedelta(days=731)):
+        # An exhibition may have opened long ago, but then it states an end that is still ahead.
+        too_old = r.starts_at and r.starts_at < now - timedelta(days=366) and not (r.ends_at and r.ends_at >= now)
+        if too_old or (r.starts_at and r.starts_at > now + timedelta(days=731)):
             rejected += 1
             continue
         if r.starts_at and r.ends_at and r.ends_at < r.starts_at:
@@ -59,8 +61,16 @@ def build_items(
             registration_closes_at=closes,
             tickets_url=r.tickets_url,
         )
-        out[key] = (item, ref)
+        if key not in out or _next_first(item, tz, now) < _next_first(out[key][0], tz, now):
+            out[key] = (item, ref)
     return _drop_linkless_twins(list(out.values())), rejected
+
+
+def _next_first(item: Item, tz: ZoneInfo, now: datetime) -> tuple[bool, datetime]:
+    """Sort key for several dates under one URL (a film's screenings): the next one first, past days last."""
+    last = item.ends_at or item.starts_at
+    over = last is not None and last.astimezone(tz).date() < now.astimezone(tz).date()
+    return over, item.starts_at or datetime.max.replace(tzinfo=UTC)
 
 
 _MERGEABLE = (

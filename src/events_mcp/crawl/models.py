@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 Status = Literal["scheduled", "cancelled", "postponed", "rescheduled"]
 Kind = Literal["event", "exhibition", "video", "sale", "other"]
 RAW_TEXT_LIMIT = 20_000
+TITLE_LIMIT = 500
 
 
 class VenueRef(BaseModel):
@@ -29,7 +30,7 @@ class RawItem(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    title: str = Field(min_length=1, max_length=500)
+    title: str = Field(min_length=1)
     kind: Kind
     summary: str | None = None
     raw_text: str | None = None
@@ -47,7 +48,7 @@ class RawItem(BaseModel):
     @field_validator("title")
     @classmethod
     def _strip(cls, v: str) -> str:
-        return " ".join(v.split())
+        return " ".join(v.split())[:TITLE_LIMIT]
 
     @field_validator("raw_text")
     @classmethod

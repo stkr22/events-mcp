@@ -105,7 +105,7 @@ async def test_same_title_at_another_venue_is_not_a_duplicate(conn: AsyncConnect
 def test_compact_row_keeps_the_agent_fields() -> None:
     full = {"id": 1, "title": "t", "starts_at": "s", "venue": "v", "summary": "long", "tickets_url": "https://t"}
     assert queries.compact_row(full) == {"id": 1, "title": "t", "starts_at": "s", "venue": "v", "url": "https://t"}
-    assert queries.compacted([full], False) == [full]
+    assert queries.listing([full], 1) == {"count": 1, "results": [full]}
 
 
 async def test_empty_dated_search_names_the_closest_match(pool: Pool, twins: dict[str, int]) -> None:

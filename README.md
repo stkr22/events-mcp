@@ -8,15 +8,15 @@ exhibitions and YouTube channel content. A personal assistant uses it to answer 
 - "Anything new from <channel/venue> since last week?"
 - "Something quiet and arty for a rainy day"
 
-Postgres is the source of truth. The scraper is a separate project that writes through the same
-upsert SQL (`events_mcp.ingest`). This server owns the schema: its migrations run at startup.
+Postgres is the source of truth. The crawler (`events-mcp scrape`, its own image) writes through the
+upsert SQL in `events_mcp.ingest`. This server owns the schema: its migrations run at startup.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `search_events(query, date_from, date_to, city, kind, source, new_since, include_ended, limit)` | Hybrid search. Full-text search (German + English stems) always runs. pgvector similarity runs when the embedding endpoint answers. The two are fused by reciprocal rank. When the endpoint is down, the result says `semantic_search: "unavailable"` and holds keyword matches only. |
-| `upcoming(city, days, kind)` | Items running now or starting within `days`; cancelled items are left out |
+| `upcoming(city, days, kind)` | Items running now or starting within `days`: today's and later starts first, then what began before today, soonest end first. Cancelled items are left out |
 | `ending_soon(city, days, kind)` | Items whose explicit `ends_at` falls within `days` |
 | `registration_deadlines(city, days, which, kind)` | Items whose stated registration / ticket-sale window closes (`which="closing"`, default) or opens (`"opening"`) within `days`, soonest first. Ended and cancelled items are left out |
 | `get_event(event_id)` | One item, with page text, venue and source |
@@ -24,6 +24,11 @@ upsert SQL (`events_mcp.ingest`). This server owns the schema: its migrations ru
 | `track_event(event_id, status, task_ref)` | Record that the user was told about an event (`raised`), turned it down (`dismissed`) or that it is now in their task manager (`planned`, `task_ref` = the task id). Working state, not a knowledge store |
 | `my_events(status, changed)` | Tracked events with current data; `changes` shows what differs from what the user was told |
 | `untrack_event(event_id)` | Forget one event |
+
+Listings say `truncated: true` when `limit` cut them. `compact=true` returns only the fields that name an event, its
+dates and a cancelled/tracked status.
+
+`search_events` without a query sorts like `upcoming`, counting from `date_from` instead of today.
 
 Bare dates (`2026-11-21`) are local days in `EVENTS_TIMEZONE`. A `date_to` bound includes that whole day.
 
@@ -53,7 +58,7 @@ Lifecycle is computed at query time in views, never stored:
 | `ended` | the calendar window has passed |
 | `stale` | not seen for 3 scrape intervals (at least 3 days) and not ended |
 
-An event without an end time is treated as lasting 12 hours. An exhibition without an end date
+An event without an end time is treated as lasting 12 hours, or its whole day when only the date is known. An exhibition without an end date
 stays open-ended. A video occupies its publish instant and never ends.
 
 ## Configuration
@@ -108,7 +113,8 @@ longer validates is logged and skipped; the others still run.
 Each page is fetched politely (per-host rate limit, robots.txt; a robots block is the run status `blocked_robots`),
 then run through the cheapest tier that yields items: iCal, RSS/Atom, YouTube uploads feed, schema.org Event
 (JSON-LD/microdata). The result is hashed; an unchanged hash only bumps `last_seen` (`touch_source`) and costs
-no extraction. `--dry-run` prints the import records as JSONL and writes nothing: use it to onboard a source.
+no extraction. A calendar the page advertises (`<link rel="alternate">`) is followed too; an advertised RSS/Atom feed only
+for `type: feed`, because elsewhere it is usually the site's blog. `--dry-run` prints the import records as JSONL and writes nothing: use it to onboard a source.
 
 Pages without structured data go through the **LLM tier**: cleaned markdown, hashed, then (only if the hash changed)
 chunked by heading and sent to an OpenAI-compatible provider chain (`LLM_PROVIDER_ORDER`, default `mac,gemini`: the Mac
@@ -170,8 +176,8 @@ crawler accepts. Edits are logged with who made them and the values before and a
 "Check now" / "Re-extract now" set a flag the crawler picks up on its next tick (every 15 minutes); a source with stored
 items cannot be deleted from the UI (disable it: deleting would cascade to its events and to what users were told).
 
-signed session cookie. Being signed in is not enough: the user needs the Zitadel project role `events-admin` (`EVENTS_ADMIN_ADMIN_ROLE`). A
-signed session cookie. Being signed in is not enough: the user's `sub` must be listed in `EVENTS_ADMIN_SUBJECTS`. A
+Sign-in is OIDC (Zitadel, authorization code with PKCE); the browser holds no token, only a signed session cookie.
+Being signed in is not enough: the user needs the Zitadel project role `events-admin` (`EVENTS_ADMIN_ADMIN_ROLE`). A
 refused user is told which role is missing and which roles arrived. The roles are read at sign-in (the `urn:zitadel:iam:org:project:roles` scope, from the ID token or userinfo), so a revoked role lasts until the session ends (8 h). State-changing requests from another origin are refused.
 
 | Variable | |
@@ -202,7 +208,7 @@ Local development: `EVENTS_ADMIN_DATABASE_URL=… EVENTS_ADMIN_DEV_AUTH=true eve
 ## Development
 
 ```
-uv sync --dev
+uv sync --dev --all-extras
 EVENTS_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres uv run pytest
 ```
 

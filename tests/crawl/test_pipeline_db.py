@@ -1,5 +1,6 @@
 """Run loop against a real Postgres and a mocked web."""
 
+import asyncio
 from datetime import UTC, datetime
 
 import httpx
@@ -9,7 +10,7 @@ from psycopg.errors import CheckViolation
 from psycopg.rows import DictRow
 
 from events_mcp.crawl import store
-from events_mcp.crawl.config import CrawlerSettings, Source
+from events_mcp.crawl.config import CrawlerSettings, ResolvedSource, Source
 from events_mcp.crawl.fetch import Fetcher
 from events_mcp.crawl.runner import Services, _process, _scrape_live, close_stuck_runs, sync_sources
 from events_mcp.db import ensure_crawler_grants
@@ -269,3 +270,40 @@ async def test_a_full_request_ignores_the_unchanged_page_gate(
     assert (due["items_touched"], due["items_new"]) == (5, 0)  # unchanged page: only touched
     assert full["items_touched"] == 0 and full["items_updated"] == 5  # re-processed in full
     await svc.fetcher.aclose()
+
+
+async def test_one_crashing_source_does_not_abort_the_others(
+    conn: AsyncConnection[DictRow], settings: CrawlerSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done: list[str] = []
+
+    async def fake(_dsn: str, source: ResolvedSource, *_a: object, **_kw: object) -> str:
+        if source.name == "bad":
+            raise RuntimeError("boom")
+        await asyncio.sleep(0.05)
+        done.append(source.name)
+        return "success"
+
+    monkeypatch.setattr("events_mcp.crawl.runner._process", fake)
+    sources = [make_source(name=n, url=f"https://{n}.example/x") for n in ("bad", "good")]
+    svc = Services(settings, Fetcher("test-agent"), None, None, None, [])
+    assert await _scrape_live(svc, sources, sources, force=True, extractor=None, from_db=False) == 0
+    assert done == ["good"]
+
+
+async def test_waiting_for_a_busy_host_does_not_take_a_slot(
+    conn: AsyncConnection[DictRow], settings: CrawlerSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def fake(_dsn: str, source: ResolvedSource, *_a: object, **_kw: object) -> str:
+        await asyncio.sleep(0.05)
+        order.append(source.name)
+        return "success"
+
+    monkeypatch.setattr("events_mcp.crawl.runner._process", fake)
+    urls = {"a1": "https://a.example/1", "a2": "https://a.example/2", "b": "https://b.example/"}
+    sources = [make_source(name=n, url=u) for n, u in urls.items()]
+    svc = Services(settings.model_copy(update={"max_concurrency": 2}), Fetcher("test-agent"), None, None, None, [])
+    await _scrape_live(svc, sources, sources, force=True, extractor=None, from_db=False)
+    assert order[-1] == "a2"  # b ran beside a1 instead of waiting behind a2

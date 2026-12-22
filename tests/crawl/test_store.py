@@ -92,8 +92,8 @@ async def test_a_source_with_items_cannot_be_deleted(conn: AsyncConnection[DictR
 async def test_run_requests_are_taken_once(conn: AsyncConnection[DictRow]) -> None:
     await store.save_source(conn, Source.model_validate(CLUB), actor="t")
     await store.request_run(conn, "club", "full")
-    assert await store.take_run_requests(conn) == {"club": "full"}
-    assert await store.take_run_requests(conn) == {}
+    assert await store.take_run_requests(conn, ["club"]) == {"club": "full"}
+    assert await store.take_run_requests(conn, ["club"]) == {}
     await store.set_enabled(conn, "club", False, actor="t")
     with pytest.raises(store.ConfigError):
         await store.request_run(conn, "club", "due")
@@ -118,3 +118,18 @@ async def test_import_a_sources_file_then_the_crawler_reads_it(conn: AsyncConnec
         "chan": ("Hamburg", "6h"),
     }
     assert {s.name: s.primary_url for s in sources}["chan"].endswith("playlist_id=UULF123")
+
+
+async def test_a_run_for_one_source_leaves_the_other_requests(conn: AsyncConnection[DictRow]) -> None:
+    for name in ("club", "other"):
+        source = Source.model_validate({**CLUB, "name": name, "url": f"https://{name}.example"})
+        await store.save_source(conn, source, actor="t")
+        await store.request_run(conn, name, "due")
+    assert await store.take_run_requests(conn, ["club"]) == {"club": "due"}
+    assert await store.take_run_requests(conn, ["club", "other"]) == {"other": "due"}
+
+
+async def test_a_url_another_source_uses_is_a_config_error(conn: AsyncConnection[DictRow]) -> None:
+    await store.save_source(conn, Source.model_validate(CLUB), actor="t")
+    with pytest.raises(store.ConfigError, match="already used"):
+        await store.save_source(conn, Source.model_validate({**CLUB, "name": "copy"}), actor="t")
