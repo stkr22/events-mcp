@@ -30,3 +30,10 @@ def test_ignore_patterns_make_the_hash_stable() -> None:
     a = apply_ignore_patterns("Programm\nBesucher heute: 1234\nKonzert", [r"^Besucher heute"])
     b = apply_ignore_patterns("Programm\nBesucher heute: 9999\nKonzert", [r"^Besucher heute"])
     assert content_hash(a) == content_hash(b)
+
+
+def test_nested_overlays_are_removed_once() -> None:
+    inner = '<div class="cookie-row"><dialog><div id="consent-text">Accept</div></dialog></div>'
+    html = f"<html><body><main><h2>Gig</h2></main><div class='cookie'>{inner * 50}</div></body></html>"
+    out = html_to_markdown(html)
+    assert "Gig" in out and "Accept" not in out

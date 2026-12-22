@@ -12,7 +12,7 @@ from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict
-from selectolax.parser import HTMLParser, Node
+from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from events_mcp.crawl.extractors import Context
 from events_mcp.crawl.models import Extraction, Page, RawItem
@@ -33,7 +33,7 @@ class SelectorSchema(BaseModel):
     fields: dict[str, str]
 
 
-def _read(node: Node, spec: str | None) -> str | None:
+def _read(node: LexborNode, spec: str | None) -> str | None:
     """Text (or attribute) of the first match of ``spec`` below ``node``; ``None`` if absent."""
     if not spec:
         return None
@@ -73,11 +73,14 @@ _MONTHS = {
 _MONTH_WORDS = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _DATE = re.compile(
     rf"(?P<iso>\d{{4}})-(?P<iso_m>\d{{2}})-(?P<iso_d>\d{{2}})"
-    rf"|(?P<d>\d{{1,2}})\.\s?(?P<m>\d{{1,2}})\.(?:\s?(?P<y>\d{{4}}|\d{{2}})(?!\d))?"
+    rf"|(?P<d>\d{{1,2}})\.\s?(?P<m>\d{{1,2}})\.(?:\s?(?P<y>\d{{4}}|\d{{2}})(?!\d|[.:]\d|\s*Uhr|\s*h\b))?"
     rf"|(?P<td>\d{{1,2}})\.?\s*(?P<tm>{_MONTH_WORDS})(?![a-zäöüß])\.?(?:,?\s*(?P<ty>\d{{4}})(?!\d))?",
     re.IGNORECASE,
 )
-_TIME = re.compile(r"\b(?P<h>[01]?\d|2[0-3])(?::(?P<min>[0-5]\d)|\s*Uhr|\s*h\b)", re.IGNORECASE)
+_TIME = re.compile(
+    r"\b(?P<h>[01]?\d|2[0-3])(?::(?P<min>[0-5]\d)|\.(?P<dot_min>[0-5]\d)\s*(?:Uhr|h\b)|\s*Uhr|\s*h\b)",
+    re.IGNORECASE,
+)
 _DATE_LOOKBACK_DAYS = 45
 
 
@@ -118,7 +121,8 @@ def parse_dates(text: str, tz: ZoneInfo, now: datetime) -> tuple[datetime | None
     start_day = found[0][1]
     time_match = _TIME.search(text[found[0][0] :])
     if time_match:
-        start = datetime.combine(start_day, time(int(time_match["h"]), int(time_match["min"] or 0)), tzinfo=tz)
+        minute = int(time_match["min"] or time_match["dot_min"] or 0)
+        start = datetime.combine(start_day, time(int(time_match["h"]), minute), tzinfo=tz)
     else:
         start = datetime.combine(start_day, time.min, tzinfo=tz)
     if len(found) < 2:  # noqa: PLR2004
@@ -138,7 +142,7 @@ def extract_selectors(pages: list[Page], schema: SelectorSchema, ctx: Context) -
     for page in pages:
         if not page.is_html:
             continue
-        for node in HTMLParser(page.text).css(schema.base_selector):
+        for node in LexborHTMLParser(page.text).css(schema.base_selector):
             matched = True
             title = _read(node, schema.fields.get("title"))
             if not title:
@@ -154,7 +158,7 @@ def extract_selectors(pages: list[Page], schema: SelectorSchema, ctx: Context) -
             text = " ".join(node.text(separator=" ").split())
             items.append(
                 RawItem(
-                    title=title[:500],
+                    title=title,
                     kind=ctx.default_kind,  # ty: ignore[invalid-argument-type]
                     summary=text[:500] or None,
                     raw_text=text or None,

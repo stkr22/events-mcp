@@ -1,7 +1,7 @@
 """Read queries behind the MCP tools. All SQL is built from fixed fragments; values go through parameters."""
 
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import Any, Literal, LiteralString
 from zoneinfo import ZoneInfo
 
@@ -22,9 +22,9 @@ CANDIDATES = 50
 SUMMARY_CHARS = 300
 
 _LIST_COLUMNS = """
-    l.id, l.title, l.kind, l.starts_at, l.ends_at, l.city, l.url, l.status, l.lifecycle, l.is_stale,
-    l.registration_state, l.registration_opens_at, l.registration_closes_at, l.tickets_url,
-    l.first_seen, l.last_seen, left(l.summary, %(summary_chars)s::int) AS summary,
+    l.id, l.title, l.kind, l.starts_at, l.ends_at, l.city, l.url, nullif(l.status, 'scheduled') AS status,
+    l.lifecycle, l.is_stale, l.registration_state, l.registration_opens_at, l.registration_closes_at, l.tickets_url,
+    l.first_seen, left(l.summary, %(summary_chars)s::int) AS summary,
     v.name AS venue, v.address AS venue_address, s.name AS source, u.status AS tracked_status
 """
 # One user for now: the owner column exists so a second person needs no migration, but no tool takes it.
@@ -48,6 +48,9 @@ COMPACT_FIELDS = (
     "venue",
     "url",
     "also_listed_as",
+    # absent unless they matter: a cancelled or already handled event must not look like a fresh suggestion
+    "status",
+    "tracked_status",
     # what ending_soon and registration_deadlines are about; absent (and so omitted) on other items
     "ends_at",
     "registration_opens_at",
@@ -57,7 +60,7 @@ COMPACT_FIELDS = (
 _CHANGED = """(u.snapshot_starts_at IS DISTINCT FROM l.starts_at
     OR u.snapshot_registration_opens_at IS DISTINCT FROM l.registration_opens_at
     OR u.snapshot_registration_closes_at IS DISTINCT FROM l.registration_closes_at
-    OR u.snapshot_event_status IS DISTINCT FROM l.status
+    OR nullif(u.snapshot_event_status, 'scheduled') IS DISTINCT FROM nullif(l.status, 'scheduled')
     OR u.snapshot_title IS DISTINCT FROM l.title)"""
 _CHANGE_FIELDS = (
     ("title", "snapshot_title"),
@@ -74,10 +77,10 @@ def parse_when(value: str | None, tz: ZoneInfo, *, end_of_day: bool = False) -> 
         return None
     text = value.strip()
     try:
-        if len(text) == 10:  # noqa: PLR2004 - YYYY-MM-DD
-            d = date.fromisoformat(text)
-            t = time.max if end_of_day else time.min
-            return datetime.combine(d, t, tzinfo=tz)
+        return datetime.combine(date.fromisoformat(text), time.max if end_of_day else time.min, tzinfo=tz)
+    except ValueError:
+        pass  # not a bare date
+    try:
         dt = datetime.fromisoformat(text)
     except ValueError as exc:
         raise ValueError(f"not an ISO date or datetime: {value!r}") from exc
@@ -155,6 +158,18 @@ class Filters:
         return " AND ".join(clauses) if clauses else "TRUE"
 
 
+# Starts on or after ``first_day``, earliest first; then what began before it, soonest end first. Long-running
+# exhibitions would otherwise fill the limit before a single concert.
+_NEW_FIRST: LiteralString = """(dup_window_start >= %(first_day)s) IS NOT TRUE,
+    CASE WHEN dup_window_start >= %(first_day)s THEN dup_window_start ELSE ends_at END NULLS LAST,
+    dup_window_start NULLS LAST, id"""
+
+
+def _day_start(when: datetime | None, tz: ZoneInfo) -> datetime:
+    """Local midnight of ``when``'s day, or of today."""
+    return datetime.combine((when or datetime.now(tz)).astimezone(tz).date(), time.min, tzinfo=tz)
+
+
 def _collapsed(where: LiteralString, order: LiteralString, limit: LiteralString = "LIMIT %(limit)s") -> LiteralString:
     """Build the list query with duplicate rows collapsed before ``order`` and ``limit`` apply.
 
@@ -177,12 +192,16 @@ def _collapsed(where: LiteralString, order: LiteralString, limit: LiteralString 
     """
 
 
+def _fmt(value: Any, tz: ZoneInfo) -> Any:
+    return value.astimezone(tz).isoformat(timespec="seconds") if isinstance(value, datetime) else value
+
+
 def _row(r: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in r.items():
-        if v is None or k in {"embedding", "search", *_DUP_HELPERS}:
+        if v is None or k in _DUP_HELPERS or (k == "is_stale" and not v):
             continue
-        out[k] = v.astimezone(tz).isoformat() if isinstance(v, datetime) else v
+        out[k] = _fmt(v, tz)
     if others := sorted(i for i in r.get("dup_ids") or [] if i != r["id"]):
         out["also_listed_as"] = others
     return out
@@ -196,9 +215,13 @@ def compact_row(item: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def compacted(rows: list[dict[str, Any]], compact: bool) -> list[dict[str, Any]]:
-    """``rows`` as they are, or reduced to ``compact_row`` form."""
-    return [compact_row(r) for r in rows] if compact else rows
+def listing(rows: list[dict[str, Any]], limit: int, compact: bool = False) -> dict[str, Any]:
+    """Tool result for ``rows``, which were fetched with ``limit + 1`` so that a cut list can say so."""
+    shown = [compact_row(r) for r in rows[:limit]] if compact else rows[:limit]
+    out: dict[str, Any] = {"count": len(shown), "results": shown}
+    if len(rows) > limit:
+        out["truncated"] = True
+    return out
 
 
 async def _fetch(pool: Pool, sql: LiteralString, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -267,7 +290,11 @@ async def search(
     base = {**filters.params, "summary_chars": SUMMARY_CHARS, "cand": CANDIDATES}
     query = query.strip()
     if not query:
-        rows = await _fetch(pool, _collapsed(where, "dup_window_start NULLS LAST, id"), {**base, "limit": limit})
+        rows = await _fetch(
+            pool,
+            _collapsed(where, _NEW_FIRST),
+            {**base, "limit": limit, "first_day": _day_start(filters.date_from, tz)},
+        )
         results = [_row(r, tz) for r in rows]
         out: dict[str, Any] = {"semantic_search": "not_requested", "count": len(results), "results": results}
         return await _explain_empty(pool, embedder, query, filters, tz, max_distance, out)
@@ -352,16 +379,25 @@ async def _explain_empty(
 
 
 async def upcoming(pool: Pool, filters: Filters, days: int, tz: ZoneInfo, limit: int = 50) -> list[dict[str, Any]]:
-    """Not-yet-ended, not-cancelled items whose window overlaps the next ``days`` days."""
+    """Not-yet-ended, not-cancelled items whose window overlaps the next ``days`` days.
+
+    Today's and later starts come first (see ``_NEW_FIRST``).
+    """
     where = filters.where()
     sql = _collapsed(
         f"""{where}
           AND l.lifecycle IN ('upcoming', 'ongoing')
           AND l.status IS DISTINCT FROM 'cancelled'
           AND (l.window_start IS NULL OR l.window_start <= now() + make_interval(days => %(days)s::int))""",
-        "dup_window_start NULLS FIRST, id",
+        _NEW_FIRST,
     )
-    params = {**filters.params, "summary_chars": SUMMARY_CHARS, "days": days, "limit": limit}
+    params = {
+        **filters.params,
+        "summary_chars": SUMMARY_CHARS,
+        "days": days,
+        "limit": limit,
+        "first_day": _day_start(None, tz),
+    }
     return [_row(r, tz) for r in await _fetch(pool, sql, params)]
 
 
@@ -382,8 +418,9 @@ async def ending_soon(pool: Pool, filters: Filters, days: int, tz: ZoneInfo, lim
 async def get_event(pool: Pool, event_id: int, tz: ZoneInfo) -> dict[str, Any] | None:
     """One item with its full text, venue and source."""
     sql = """
-        SELECT l.id, l.title, l.kind, l.starts_at, l.ends_at, l.city, l.url, l.status, l.lifecycle,
-               l.is_stale, l.first_seen, l.last_seen, l.summary, l.raw_text, l.embedding_model,
+        SELECT l.id, l.title, l.kind, l.starts_at, l.ends_at, l.city, l.url,
+               nullif(l.status, 'scheduled') AS status, l.lifecycle, l.is_stale, l.first_seen, l.last_seen,
+               l.summary, l.raw_text,
                l.registration_state, l.registration_opens_at, l.registration_closes_at, l.tickets_url,
                u.status AS tracked_status, u.task_ref,
                v.name AS venue, v.address AS venue_address, v.city AS venue_city, v.lat AS venue_lat,
@@ -408,13 +445,6 @@ async def list_sources(pool: Pool, tz: ZoneInfo) -> list[dict[str, Any]]:
         FROM sources s ORDER BY s.name
     """
     return [_row(r, tz) for r in await _fetch(pool, sql, {})]
-
-
-def window_for_days(days: int) -> timedelta:
-    """Validate a ``days`` argument."""
-    if days < 1 or days > 366:  # noqa: PLR2004
-        raise ValueError("days must be between 1 and 366")
-    return timedelta(days=days)
 
 
 async def registration_deadlines(
@@ -487,10 +517,6 @@ async def untrack_event(pool: Pool, event_id: int) -> bool:
         return cur.rowcount > 0
 
 
-def _fmt(value: Any, tz: ZoneInfo) -> Any:
-    return value.astimezone(tz).isoformat() if isinstance(value, datetime) else value
-
-
 async def my_events(
     pool: Pool, status: str | None, changed: bool, tz: ZoneInfo, limit: int = 50
 ) -> list[dict[str, Any]]:
@@ -500,7 +526,7 @@ async def my_events(
     sql = f"""
         SELECT {_LIST_COLUMNS}, u.task_ref, u.updated_at AS tracked_at, u.snapshot_title,
                u.snapshot_starts_at, u.snapshot_registration_opens_at, u.snapshot_registration_closes_at,
-               u.snapshot_event_status
+               nullif(u.snapshot_event_status, 'scheduled') AS snapshot_event_status
         {_LIST_FROM}
         WHERE u.event_id IS NOT NULL
           AND (%(status)s::text IS NULL OR u.status = %(status)s)

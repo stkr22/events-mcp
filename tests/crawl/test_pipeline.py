@@ -103,3 +103,25 @@ def test_a_linkless_item_at_another_start_is_not_a_twin() -> None:
     raw = [_twin_raw("GET UP", "https://club.example/e/get-up-205"), other]
     pairs, _ = build_items(raw, make_source(), TZ, NOW)
     assert len(pairs) == 2
+
+
+def test_one_url_with_several_dates_keeps_the_next_one() -> None:
+    # A film page lists every screening under one URL; one row survives, and it must be the next screening.
+    def screening(day: int) -> RawItem:
+        return RawItem(title="Film", kind="event", starts_at=NOW + timedelta(days=day), url="https://club.example/f/1")
+
+    pairs, _ = build_items([screening(d) for d in (-3, 9, 2, 30)], make_source(), TZ, NOW)
+    assert [i.starts_at for i, _ in pairs] == [NOW + timedelta(days=2)]
+
+
+def test_a_long_running_exhibition_that_is_still_open_is_plausible() -> None:
+    def show(title: str, ends: datetime | None) -> RawItem:
+        return RawItem(title=title, kind="exhibition", starts_at=NOW - timedelta(days=500), ends_at=ends)
+
+    raw = [show("Still open", NOW + timedelta(days=20)), show("Over", NOW - timedelta(days=400)), show("No end", None)]
+    pairs, rejected = build_items(raw, make_source(), TZ, NOW)
+    assert ([i.title for i, _ in pairs], rejected) == (["Still open"], 2)
+
+
+def test_an_overlong_title_is_cut_instead_of_failing_the_source() -> None:
+    assert len(RawItem(title="x " * 400, kind="event").title) == 500

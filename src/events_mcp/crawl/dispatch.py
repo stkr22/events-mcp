@@ -5,7 +5,7 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
 from events_mcp.crawl.config import DEFAULT_NAV_TIMEOUT_SEC, ResolvedSource
 from events_mcp.crawl.extractors import Context
@@ -24,20 +24,22 @@ log = logging.getLogger(__name__)
 # Cheapest first. 2b/2c add `selectors` and `llm` after these.
 TIERS = ("ical", "rss", "youtube", "jsonld")
 _EXTRACTORS = {"ical": extract_ical, "rss": extract_rss, "youtube": extract_youtube, "jsonld": extract_jsonld}
-_ALTERNATE = re.compile(r"(text/calendar|application/(rss|atom)\+xml)", re.IGNORECASE)
+_CALENDAR = re.compile(r"text/calendar", re.IGNORECASE)
+_CALENDAR_OR_FEED = re.compile(r"text/calendar|application/(rss|atom)\+xml", re.IGNORECASE)
 
 
 class NoExtractorError(Exception):
     """No tier produced items for these pages."""
 
 
-def discover_alternates(page: Page) -> list[str]:
-    """Same-site ``<link rel="alternate">`` calendar and feed URLs on an HTML page."""
+def discover_alternates(page: Page, *, feeds: bool = False) -> list[str]:
+    """Same-site ``<link rel="alternate">`` calendar (and with ``feeds``, RSS/Atom) URLs on an HTML page."""
     if not page.is_html:
         return []
+    wanted = _CALENDAR_OR_FEED if feeds else _CALENDAR
     found = []
-    for link in HTMLParser(page.text).css('link[rel="alternate"]'):
-        if _ALTERNATE.search(link.attributes.get("type") or "") and (href := link.attributes.get("href")):
+    for link in LexborHTMLParser(page.text).css('link[rel="alternate"]'):
+        if wanted.search(link.attributes.get("type") or "") and (href := link.attributes.get("href")):
             url = urljoin(page.url, href)
             if same_site(url, page.url):
                 found.append(url)
@@ -97,13 +99,15 @@ async def structured(
         if result is not None and result.items:
             return result
     if only in {None, "auto"} and source.type != "youtube":
-        # An HTML page may advertise a calendar or feed of its own.
+        # An HTML page may advertise a calendar of its own. An advertised RSS feed only counts for a feed source:
+        # elsewhere it is usually the site's blog, whose posts are not events dated by their publication.
+        feeds = source.type == "feed"
         for page in pages:
-            for alt in discover_alternates(page)[:2]:
+            for alt in discover_alternates(page, feeds=feeds)[:2]:
                 extra = await fetcher.get(alt, rps=source.politeness.rps, ignore_robots=source.politeness.ignore_robots)
                 if extra is None:
                     continue
-                for name in ("ical", "rss"):
+                for name in ("ical", "rss") if feeds else ("ical",):
                     result = _EXTRACTORS[name]([extra], now_ctx)
                     if result is not None and result.items:
                         return result

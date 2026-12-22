@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from events_mcp.crawl.config import load_sources, parse_interval
+from events_mcp.crawl.config import SourcesFile, load_sources, parse_interval
 
 from .conftest import make_source
 
@@ -61,3 +61,10 @@ def test_unknown_top_level_key_rejected(tmp_path: Path) -> None:
     f.write_text("sorces: []\n")
     with pytest.raises(ValueError, match="sorces"):
         load_sources(f)
+
+
+def test_an_unknown_timezone_is_refused() -> None:
+    with pytest.raises(ValueError, match="timezone"):
+        SourcesFile.model_validate({"defaults": {"timezone": "Europe/Berln"}})
+    with pytest.raises(ValueError, match="timezone"):
+        make_source(timezone="../etc")

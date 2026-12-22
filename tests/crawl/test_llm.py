@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import httpx2
 import openai
 import pytest
 
@@ -96,8 +97,8 @@ async def test_unrepairable_output_tries_the_next_provider_then_fails() -> None:
 
 
 async def test_json_schema_rejection_falls_back_to_json_mode() -> None:
-    req = httpx.Request("POST", "http://x")
-    bad = openai.BadRequestError("no json_schema", response=httpx.Response(400, request=req), body=None)
+    req = httpx2.Request("POST", "http://x")
+    bad = openai.BadRequestError("no json_schema", response=httpx2.Response(400, request=req), body=None)
     mac = FakeChat("mac", [bad, GOOD])
     items, _, _ = await run([mac])
     assert len(items) == 2 and mac.formats == [True, False]
@@ -230,8 +231,8 @@ async def test_health_check_sends_the_key_and_treats_a_refused_key_as_down(
 
 @pytest.mark.parametrize("exc_type", [openai.AuthenticationError, openai.PermissionDeniedError])
 async def test_a_refused_key_mid_run_falls_back_instead_of_crashing(exc_type: type[openai.APIStatusError]) -> None:
-    request = httpx.Request("POST", "http://mac.example/v1/chat/completions")
-    refusal = exc_type("bad key", response=httpx.Response(401, request=request), body=None)
+    request = httpx2.Request("POST", "http://mac.example/v1/chat/completions")
+    refusal = exc_type("bad key", response=httpx2.Response(401, request=request), body=None)
     create = AsyncMock(side_effect=refusal)
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     chat = OpenAIChat("mac", "http://mac.example/v1", "m", "wrong", 5.0, health_check=False, client=client)
@@ -271,3 +272,25 @@ def test_mac_temperature_out_of_range_is_rejected(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("LLM_MAC_TEMPERATURE", "3")
     with pytest.raises(ValueError, match="less than or equal to 2"):
         _mac_settings()
+
+
+def _http_error(exc_type: type[openai.APIStatusError], status: int) -> openai.APIStatusError:
+    req = httpx2.Request("POST", "https://x.example")
+    return exc_type("no", response=httpx2.Response(status, request=req), body=None)
+
+
+async def test_a_provider_without_the_model_falls_back() -> None:
+    create = AsyncMock(side_effect=_http_error(openai.NotFoundError, 404))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    mac = OpenAIChat("mac", "http://mac/v1", "gone", "k", 1.0, health_check=False, client=client)
+    _, _, usage = await extract_with_llm([mac, FakeChat("gemini", [GOOD])], src(), PAGE, URL, TZ, NOW, 24_000)
+    assert usage.provider == "gemini"
+
+
+async def test_a_request_the_provider_rejects_twice_falls_back() -> None:
+    # e.g. the prompt is longer than the local model's context, whatever the response format
+    rejected = [_http_error(openai.BadRequestError, 400) for _ in range(2)]
+    _, _, usage = await run([FakeChat("mac", list(rejected)), FakeChat("gemini", [GOOD])])
+    assert usage.provider == "gemini"
+    with pytest.raises(BadOutputError):
+        await run([FakeChat("mac", list(rejected))])

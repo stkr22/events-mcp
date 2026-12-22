@@ -1,10 +1,10 @@
 [build-system]
-requires = ["uv_build~=0.13.6"]
+requires = ["uv_build~=0.14.0"]
 build-backend = "uv_build"
 
 [project]
 name = "events-mcp"
-version = "0.8.2"
+version = "0.9.0"
 description = "MCP server over a Postgres/pgvector store of scraped venue events, exhibitions and channel content."
 authors = [
     { name = "stkr22", email = "stkr22@github.com" }
@@ -24,8 +24,8 @@ classifiers = [
 ]
 
 dependencies = [
-    "httpx~=0.28",
-    "mcp>=1.20,<2",
+    "httpx~=0.29",
+    "mcp~=2.4",
     "prometheus-client>=0.21",
     "psycopg[binary,pool]~=3.2",
     "pydantic-settings~=2.10",
@@ -35,19 +35,19 @@ dependencies = [
 [project.optional-dependencies]
 # The crawler (`events-mcp scrape`); the server image does not carry these.
 crawl = [
-    "httpx[http2]~=0.28",
+    "httpx[http2]~=0.29",
     "pyyaml~=6.0",
     "protego~=0.5",
     "trafilatura~=2.0",
     "markdownify~=1.1",
-    "selectolax~=0.4",
+    "selectolax~=1.0",
     "feedparser~=6.0",
-    "icalendar~=6.3",
-    "recurring-ical-events~=3.8",
+    "icalendar~=7.3",
+    "recurring-ical-events~=3.10",
     "extruct~=0.18",
-    "openai~=2.0",
+    "openai~=3.74",
     "playwright~=1.55",
-    "rapidfuzz~=3.14",
+    "rapidfuzz~=4.0",
     "boto3~=1.40",
 ]
 
@@ -69,15 +69,16 @@ Issues = "https://github.com/stkr22/events-mcp/issues"
 [dependency-groups]
 dev = [
     "ruff>=0.14",
-    "ty>=0.0.1a20",
+    "ty>=1.5",
     "pytest>=8.4",
     "pytest-cov>=6",
     "pytest-asyncio>=1.0",
     "pytest-timeout>=2.4",
+    "httpx2>=2.12",  # what the openai and mcp SDKs and Starlette's test client speak
 ]
 
 [tool.uv]
-required-version = "~=0.13.6"
+required-version = "~=0.14.0"
 
 [tool.ty.rules]
 possibly-unresolved-reference = "warn"

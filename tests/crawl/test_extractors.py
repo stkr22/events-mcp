@@ -1,11 +1,15 @@
-from events_mcp.crawl.dispatch import discover_alternates
+import httpx
+import pytest
+
+from events_mcp.crawl.dispatch import discover_alternates, structured
 from events_mcp.crawl.extractors import Context
 from events_mcp.crawl.extractors.feeds import extract_rss, extract_youtube
 from events_mcp.crawl.extractors.ical import extract_ical
 from events_mcp.crawl.extractors.jsonld import extract_jsonld
-from events_mcp.crawl.models import canonical_payload
+from events_mcp.crawl.fetch import Fetcher
+from events_mcp.crawl.models import Page, canonical_payload
 
-from .conftest import NOW, TZ, make_source, page
+from .conftest import FIXTURES, NOW, TZ, make_source, page
 
 
 def test_ical_expands_recurrences_and_maps_fields(ctx: Context) -> None:
@@ -125,3 +129,31 @@ def test_jsonld_offers_give_the_registration_window_and_link(ctx: Context) -> No
     assert (backwards.registration_opens_at, backwards.registration_closes_at) == (None, None)
     plain = by_title["No offer"]
     assert (plain.registration_opens_at, plain.registration_closes_at, plain.tickets_url) == (None, None, None)
+
+
+def test_broken_json_ld_is_no_match_rather_than_a_failed_source(ctx: Context) -> None:
+    html = '<html><script type="application/ld+json">{"@type": oops,,</script></html>'
+    assert extract_jsonld([Page("https://club.example/events", 200, "text/html", html)], ctx) is None
+
+
+BLOG = '<html><head><link rel="alternate" type="application/rss+xml" href="/feed/"></head><body>Programm</body></html>'
+
+
+@pytest.mark.parametrize(("source_type", "tier"), [("venue", None), ("feed", "rss")])
+async def test_an_advertised_feed_only_counts_for_feed_sources(source_type: str, tier: str | None) -> None:
+    # Nearly every WordPress site links its blog; those posts are not events dated by publication.
+    source = make_source(type=source_type)
+    hits: list[str] = []
+
+    def web(req: httpx.Request) -> httpx.Response:
+        hits.append(req.url.path)
+        body = (FIXTURES / "news.xml").read_text(encoding="utf-8")
+        return httpx.Response(200, headers={"content-type": "application/rss+xml"}, text=body)
+
+    fetcher = Fetcher("test-agent", client=httpx.AsyncClient(transport=httpx.MockTransport(web)))
+    listing = Page("https://club.example/events", 200, "text/html", BLOG)
+    ignore = source.politeness.model_copy(update={"ignore_robots": True})
+    source = source.model_copy(update={"politeness": ignore})
+    found = await structured(source, [listing], fetcher, Context(source, TZ, NOW))
+    assert (found.extractor if found else None) == tier
+    assert hits == (["/feed/"] if tier else [])

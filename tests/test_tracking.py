@@ -127,3 +127,16 @@ async def test_deleting_an_event_removes_its_tracking(
     await queries.track_event(pool, ids["film"], "raised")
     await conn.execute("DELETE FROM events WHERE id = %s", (ids["film"],))
     assert await queries.my_events(pool, None, False, TZ) == []
+
+
+async def test_scheduled_is_the_same_as_no_status(
+    conn: AsyncConnection[DictRow], pool: Pool, src: int, ids: dict[str, int]
+) -> None:
+    # Only some tiers say "scheduled"; a tier change is not news for the user.
+    await queries.track_event(pool, ids["gala"], "raised")
+    start = (await queries.get_event(pool, ids["gala"], TZ) or {})["starts_at"]
+    await upsert_event(conn, src, ev("gala", 10, status="scheduled"))
+    assert (await queries.get_event(pool, ids["gala"], TZ) or {})["starts_at"] == start
+    assert await queries.my_events(pool, None, True, TZ) == []
+    (row,) = await queries.my_events(pool, None, False, TZ)
+    assert "changes" not in row and "status" not in row

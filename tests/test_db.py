@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -99,3 +100,14 @@ async def test_scrape_run_bookkeeping(conn: AsyncConnection[DictRow]) -> None:
         "SELECT r.status, r.items_seen, s.last_run = r.finished_at AS stamped FROM scrape_runs r JOIN sources s ON true"
     )
     assert await cur.fetchone() == {"status": "success", "items_seen": 7, "stamped": True}
+
+
+async def test_an_event_without_a_time_lasts_its_whole_day(conn: AsyncConnection[DictRow]) -> None:
+    # Stored as local midnight; 12 hours would end tonight's concert at noon.
+    src = await upsert_source(conn, "A", "venue", "https://a.example")
+    for key, hour in (("dateless", 0), ("evening", 20)):
+        start = datetime(2027, 1, 15, hour, tzinfo=TZ)
+        await upsert_event(conn, src, Item(title=key, dedupe_key=key, kind="event", starts_at=start))
+    cur = await conn.execute("SELECT title, window_end - window_start AS span FROM event_lifecycle ORDER BY title")
+    spans = {r["title"]: r["span"] for r in await cur.fetchall()}
+    assert spans == {"dateless": timedelta(hours=24), "evening": timedelta(hours=12)}

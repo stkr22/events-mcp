@@ -5,7 +5,7 @@ import re
 
 import trafilatura
 from markdownify import markdownify
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 _BLANKS = re.compile(r"\n{3,}")
 _SPACES = re.compile(r"[ \t\u00a0]+")
@@ -23,18 +23,25 @@ _OVERLAY = re.compile(
 )
 
 
+def _drop(nodes: list[LexborNode]) -> None:
+    """Remove ``nodes`` (in document order) inner ones first: removing a parent frees its children."""
+    for node in reversed(nodes):
+        node.decompose()
+
+
 def _strip_overlays(html: str) -> str:
     """Drop consent dialogs and modals: on a rendered page they can outweigh the content."""
-    tree = HTMLParser(html)
-    for node in tree.css("[role=dialog], [role=alertdialog], [aria-modal=true], dialog"):
-        node.decompose()
+    tree = LexborHTMLParser(html)
+    _drop(tree.css("[role=dialog], [role=alertdialog], [aria-modal=true], dialog"))
+    overlays = []
     for node in tree.css("[id], [class]"):
         if node.tag in {"html", "body", "main"} or node.parent is None:
             continue
         label = f"{node.attributes.get('id') or ''} {node.attributes.get('class') or ''}"
         # Size cap: a wrapper that merely carries a cookie class (body-level state flags) holds the content.
         if _OVERLAY.search(label) and len(node.text(strip=True)) < OVERLAY_MAX_CHARS:
-            node.decompose()
+            overlays.append(node)
+    _drop(overlays)
     return tree.html or html
 
 
@@ -63,14 +70,14 @@ def html_to_markdown(html: str, url: str | None = None) -> str:
 
 def _headings(html: str) -> list[str]:
     """Texts of the h1-h4 headings, the part of a listing that must not get lost."""
-    return [t for n in HTMLParser(html).css("h1, h2, h3, h4") if 3 <= len(t := n.text(strip=True)) <= 200]  # noqa: PLR2004
+    return [t for n in LexborHTMLParser(html).css("h1, h2, h3, h4") if 3 <= len(t := n.text(strip=True)) <= 200]  # noqa: PLR2004
 
 
 def _fallback_markdown(html: str) -> str:
     """Convert ``<main>`` (or ``<body>``) without chrome elements to markdown."""
-    tree = HTMLParser(html)
+    tree = LexborHTMLParser(html)
     for sel in ("script", "style", "nav", "footer", "header", "noscript", "iframe", "svg", "form"):
-        for node in tree.css(sel):
+        for node in reversed(tree.css(sel)):  # inner matches first: removing a parent frees its children
             node.decompose()
     root = tree.css_first("main") or tree.body
     if root is None:

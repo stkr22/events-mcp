@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+import httpx2
 import pytest
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow
@@ -18,7 +19,7 @@ from .conftest import FakeEmbedder
 HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
 
-def rpc(client: TestClient, method: str, params: dict | None = None, token: str | None = "secret") -> httpx.Response:
+def rpc(client: TestClient, method: str, params: dict | None = None, token: str | None = "secret") -> httpx2.Response:
     headers = dict(HEADERS)
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -175,3 +176,33 @@ def test_the_instructions_keep_tracking_a_working_state() -> None:
     # The tracking tools must not read as a place to keep preferences or notes.
     for cue in ("track_event", "not a knowledge store", "task manager", "60 days"):
         assert cue in INSTRUCTIONS
+
+
+def test_a_cut_listing_says_so(client: TestClient) -> None:
+    for tool, args in (
+        ("search_events", {}),
+        ("search_events", {"query": "quiet art music"}),
+        ("upcoming", {"city": "Hamburg"}),
+        ("ending_soon", {"days": 90}),
+    ):
+        out = call(client, tool, limit=1, **args)
+        assert (out["count"], len(out["results"]), out["truncated"]) == (1, 1, True), tool
+        assert "truncated" not in call(client, tool, limit=50, **args), tool
+
+
+def test_results_are_sent_as_compact_json(client: TestClient) -> None:
+    resp = rpc(client, "tools/call", {"name": "list_sources", "arguments": {}})
+    assert "\n" not in resp.json()["result"]["content"][0]["text"]  # indentation is paid for in tokens
+
+
+def test_reading_tools_are_marked_read_only(client: TestClient) -> None:
+    tools = {t["name"]: t["annotations"] for t in rpc(client, "tools/list").json()["result"]["tools"]}
+    writing = {name for name, hints in tools.items() if not hints["readOnlyHint"]}
+    assert writing == {"track_event", "untrack_event"}
+
+
+def test_a_tool_error_tells_the_agent_what_was_wrong(client: TestClient) -> None:
+    resp = rpc(client, "tools/call", {"name": "search_events", "arguments": {"date_from": "tomorrow"}})
+    assert "not an ISO date" in resp.json()["result"]["content"][0]["text"]
+    resp = rpc(client, "tools/call", {"name": "upcoming", "arguments": {"limit": 1000}})
+    assert "less than or equal to 100" in resp.json()["result"]["content"][0]["text"]
